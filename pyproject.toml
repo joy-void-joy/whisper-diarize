@@ -26,6 +26,7 @@ dependencies = [
 
 [project.scripts]
 whisper-diarize = "whisper_diarize.cli:app"
+whisper-dictate = "whisper_diarize.dictate:main"
 
 [dependency-groups]
 dev = ["ruff", "pyright", "pytest"]

@@ -65,6 +65,32 @@ can simply be restarted.
 Server settings are environment variables (see `src/whisper_diarize/config.py`), e.g.
 `WD_PORT=5801`, `WD_IDLE_UNLOAD_S=30`, `WD_GPU_WAIT_S=300`, `WD_CPU_FALLBACK=false`.
 
+### Dictation
+
+Hold a key, talk, let go: the text is pasted wherever you were typing. While you talk, a
+notification shows what's been heard so far. Nothing is typed until you let go. Then the server
+transcribes the whole recording again in one pass (live transcription ends a sentence at every
+pause; this joins them back up), and the text is pasted with Shift+Insert, which works in
+terminals and GUI apps alike. It stays in the clipboard afterwards. It uses the running server,
+so start that first. On X11 with i3:
+
+```
+bindsym Control+space exec --no-startup-id flock -n $XDG_RUNTIME_DIR/whisper-dictate.lock /path/to/whisper-diarize/.venv/bin/whisper-dictate
+```
+
+`flock` keeps a held key's repeats from starting it again. It records while the keys are held:
+for another binding, pass the same keys as its argument (`whisper-dictate Mod4+d`). Needs
+`pw-record`, `xclip`, `xdotool` and `notify-send`.
+
+Your own vocabulary and settings go in `~/.config/whisper-diarize/dictate.json`, as any of
+`whisper-diarize options`. They're sent with each dictation and the server keeps none, so they
+don't change anything for anyone else. An `initial_prompt` naming your words is the strongest
+hint (keep it a punctuated sentence: it replaces the punctuation primer); `hotwords` is lighter.
+
+```json
+{"initial_prompt": "My notes on Etherel, pyannote and whisper-diarize.", "language": "en"}
+```
+
 ### Voices
 
 Every job compares each detected speaker with the saved voices. A speaker who matches one closely

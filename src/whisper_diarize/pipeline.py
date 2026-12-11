@@ -107,7 +107,9 @@ def load_audio(source) -> np.ndarray:
     return audio
 
 
-def run(audio: np.ndarray, options: Options, ctx: RunContext) -> Transcript:
+def run(
+    audio: np.ndarray, options: Options, ctx: RunContext, wait_s: float = settings.gpu_wait_s
+) -> Transcript:
     duration = len(audio) / SAMPLE_RATE
     with ctx.pool.using():
         words, language = run_on_best_device(
@@ -117,6 +119,7 @@ def run(audio: np.ndarray, options: Options, ctx: RunContext) -> Transcript:
             vram_mb=settings.whisper_vram_mb,
             device=options.device,
             fn=lambda device, attempt: transcribe(audio, options, ctx, device, attempt),
+            wait_s=wait_s,
         )
         voiceprints = {}
         if options.diarize and words:

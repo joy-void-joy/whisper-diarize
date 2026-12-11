@@ -6,7 +6,8 @@ is decoded straight into memory.
 Files:  POST /api/jobs {options, name} -> PUT /api/jobs/{id}/audio <bytes> -> GET /api/jobs/{id}
         until done -> DELETE /api/jobs/{id}.
 Live:   POST /api/live {options} -> POST /api/live/{id}/audio <pcm16> (every ~0.5 s; returns new
-        lines) -> POST /api/live/{id}/stop (optionally queues a diarization job of the recording).
+        lines) -> POST /api/live/{id}/stop (optionally queues a diarization job of the recording,
+        and/or returns it transcribed again in one pass: `whisper-dictate` uses that).
 """
 
 import asyncio
@@ -17,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Annotated
 
+import numpy as np
 import torch
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
@@ -186,17 +188,36 @@ async def live_audio(session: SessionDep, request: Request, since: int = 0) -> d
 
 
 @app.post("/api/live/{session_id}/stop")
-async def stop_live(session_id: str, user: User, since: int = 0, diarize: bool = True) -> dict:
+async def stop_live(
+    session_id: str, user: User, since: int = 0, diarize: bool = True, retranscribe: bool = False
+) -> dict:
     session = live.pop(session_id, user)
     if not session:
         raise HTTPException(404, "No such live session")
     recording = await asyncio.to_thread(session.stop)
     response = session.view(since) | {"job_id": None}
+    if retranscribe:
+        try:
+            response["text"] = await asyncio.to_thread(full_text, session, recording)
+        except Exception as e:  # the live lines are still worth having
+            log.exception("re-transcribing live session %s failed", session_id)
+            response["notice"] = f"Error: {e}"
     if diarize and len(recording) > pipeline.SAMPLE_RATE:
         job = jobs.create(user, session.options.model_copy(update={"diarize": True}), "Recording")
         jobs.submit(job, recording)
         response["job_id"] = job.id
     return response
+
+
+def full_text(session: LiveSession, recording: np.ndarray) -> str:
+    """The whole recording transcribed again in one pass, as one line of text. Live transcription
+    ends a sentence at every pause; this joins them back up. Empty if live heard no speech."""
+    if not session.lines:
+        return ""
+    options = session.options.model_copy(update={"diarize": False})
+    # Someone is waiting on this, like on live lines: use the CPU rather than wait for the GPU.
+    transcript = pipeline.run(recording, options, RunContext(pool), wait_s=0)
+    return " ".join(s.text for s in transcript.sentences)
 
 
 @app.delete("/api/live/{session_id}", status_code=204)

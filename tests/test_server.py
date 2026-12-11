@@ -6,6 +6,7 @@ from whisper_diarize.config import CHECK_USER
 from whisper_diarize.jobs import JobQueue
 from whisper_diarize.models import ModelPool
 from whisper_diarize.options import Options
+from whisper_diarize.pipeline import Sentence, Transcript
 
 
 def test_users_take_turns_and_positions_follow_the_schedule():
@@ -67,3 +68,31 @@ def test_job_counts():
     queue.submit(queue.create("alice", Options()), np.zeros(16000, np.float32))
     queue.create("bob", Options())  # created, never uploaded: not work in progress
     assert queue.counts() == {"queued": 1, "running": 0, "unclaimed": 0}
+
+
+def test_stopping_live_can_transcribe_the_whole_recording_again(monkeypatch):
+    calls = []
+
+    def run(audio, options, ctx, wait_s):
+        calls.append((len(audio), options.diarize, wait_s))
+        sentences = [Sentence(0, 1, None, "I think we should"), Sentence(1, 2, None, "ship it.")]
+        return Transcript("en", 2.0, sentences)
+
+    monkeypatch.setattr(server.pipeline, "run", run)
+    client = TestClient(server.app)
+    stop = {"diarize": False, "retranscribe": True}
+    silence = np.zeros(32000, "<i2").tobytes()
+
+    session_id = client.post("/api/live", json={}).json()["id"]
+    client.post(f"/api/live/{session_id}/audio", content=silence)
+    assert client.post(f"/api/live/{session_id}/stop", params=stop).json()["text"] == ""
+    assert calls == []  # live heard no speech: nothing to transcribe again
+
+    session_id = client.post("/api/live", json={}).json()["id"]
+    client.post(f"/api/live/{session_id}/audio", content=silence)
+    session = server.live.get(session_id, "local")
+    assert session
+    session.lines.append({"start": 0.0, "end": 1.0, "text": "I think."})
+    response = client.post(f"/api/live/{session_id}/stop", params=stop).json()
+    assert response["text"] == "I think we should ship it." and response["job_id"] is None
+    assert calls == [(32000, False, 0)]  # no speaker labels, and no waiting for the GPU
