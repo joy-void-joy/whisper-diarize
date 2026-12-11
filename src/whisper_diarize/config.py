@@ -44,3 +44,7 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# User that `whisper-diarize check` sends its jobs as. Its requests don't count as somebody using
+# the server (see `whisper-diarize status`).
+CHECK_USER = "health-check"

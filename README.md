@@ -164,6 +164,13 @@ uv run whisper-diarize status --wait   # returns once idle; then restart
 Pages that are merely open don't count: they hold nothing on the server and keep working after
 a restart. Only work in progress (queued or running jobs, uploads, live recordings) would be lost.
 
+To check that transcription actually works, run a 3 s clip through the API as the web UI would,
+e.g. from a timer that alerts you when it fails. Its requests don't count as activity in `status`.
+
+```sh
+uv run whisper-diarize check   # 0: fine, 1: wrong transcript or ran on the CPU, 2: errored
+```
+
 One server handles both the UI and `/api`, so no separate route is needed. There are no
 WebSockets or long-lived streams, Caddy sets no upload size limit by default, and its HTTPS
 satisfies the browser's requirement for microphone access. URLs in the app are relative, so it

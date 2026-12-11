@@ -2,18 +2,20 @@
 
 import json
 import logging
+import re
 import subprocess
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
-from whisper_diarize.config import settings
+from whisper_diarize.config import CHECK_USER, settings
 from whisper_diarize.options import Options
 
 app = typer.Typer(no_args_is_help=True, help=__doc__)
@@ -260,6 +262,98 @@ def describe_status(state: dict[str, Any]) -> str:
         if state[key]
     ]
     return f"busy: {', '.join(parts)} (last request {ago} ago)"
+
+
+CHECK_AUDIO = Path(__file__).resolve().parent / "check.mp3"
+CHECK_TEXT = "The quick brown fox jumps over the lazy dog."
+
+
+@app.command()
+def check(
+    url: Annotated[str, typer.Option(help="Server to check.")] = (
+        f"http://{settings.host}:{settings.port}"
+    ),
+    audio: Annotated[Path, typer.Option(help="Clip to transcribe.")] = CHECK_AUDIO,
+    expect: Annotated[
+        str, typer.Option(help="What the clip says (case and punctuation don't matter).")
+    ] = CHECK_TEXT,
+    timeout: Annotated[
+        float, typer.Option(help="Give up after this many seconds, time in the queue included.")
+    ] = 1800,
+    gpu: Annotated[
+        bool, typer.Option(help="Fail when it ran on the CPU, even if the transcript is right.")
+    ] = True,
+) -> None:
+    """Transcribe a known clip through the server's API, as the web UI would. Exits 0 when all
+    went well, 1 when the result is off (wrong transcript, no speakers, ran on the CPU), 2 when the
+    server can't be reached, the job fails or it times out: a health check to run periodically."""
+    import contextlib
+    import time
+    import urllib.error
+    import urllib.request
+
+    headers = {settings.user_header: CHECK_USER}
+    if settings.proxy_secret:
+        headers["X-Proxy-Secret"] = settings.proxy_secret
+
+    def call(
+        method: str, path: str, data: bytes | None = None, kind: str = "application/json"
+    ) -> Any:
+        request = urllib.request.Request(
+            f"{url}{path}", data, headers | {"Content-Type": kind}, method=method
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read() or "null")
+
+    def give_up(message: str, code: int = 2) -> NoReturn:
+        console.print(f"[red]{escape(message)}[/red]")
+        raise typer.Exit(code)
+
+    started = time.monotonic()
+    job_id = None
+    try:
+        job_id = call("POST", "/api/jobs", json.dumps({"name": "health check"}).encode())["id"]
+        call("PUT", f"/api/jobs/{job_id}/audio", audio.read_bytes(), "application/octet-stream")
+        while (job := call("GET", f"/api/jobs/{job_id}"))["state"] not in (
+            "done",
+            "failed",
+            "cancelled",
+        ):
+            if time.monotonic() - started > timeout:
+                give_up(
+                    f"Timed out after {timeout:.0f} s, job still {job['state']} "
+                    f"(stage: {job['stage']}, queue position: {job['position']})"
+                )
+            time.sleep(1)
+    except urllib.error.HTTPError as e:
+        give_up(f"{e.code} {e.reason}: {e.read().decode(errors='replace')}")
+    except OSError as e:
+        give_up(f"Can't reach {url}: {e}")
+    finally:
+        if job_id:
+            with contextlib.suppress(OSError):
+                call("DELETE", f"/api/jobs/{job_id}")
+
+    if job["state"] != "done":
+        give_up(f"Job {job['state']}: {job['error']}")
+    sentences = job["result"]["sentences"]
+    text = " ".join(s["text"] for s in sentences)
+    if words(text) != words(expect):
+        give_up(f"Wrong transcript: expected {expect!r}, got {text!r}", 1)
+    if not all(s["speaker"] for s in sentences):
+        give_up(f"Speakers missing (diarization didn't run?): {sentences}", 1)
+    # Both stages report "Loading <model> on <device>" as they start, even with the model already
+    # loaded; falling back to the CPU reports it again. Requiring both means reworded or dropped
+    # messages fail the check rather than pass it.
+    devices = [m.rsplit(" on ", 1)[-1] for m in job["messages"] if m.startswith("Loading ")]
+    if gpu and (len(devices) < 2 or set(devices) != {"cuda"}):
+        give_up(f"Didn't run on the GPU: {job['messages']}", 1)
+    print(f"OK in {time.monotonic() - started:.1f} s: {text!r}", flush=True)
+
+
+def words(text: str) -> list[str]:
+    """Lowercase words without punctuation: what `check` compares."""
+    return re.findall(r"\w+", text.lower())
 
 
 @app.command()

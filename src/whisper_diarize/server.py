@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from whisper_diarize import pipeline
-from whisper_diarize.config import settings
+from whisper_diarize.config import CHECK_USER, settings
 from whisper_diarize.jobs import Job, JobQueue, JobState
 from whisper_diarize.live import LiveSession, LiveSessions
 from whisper_diarize.models import ModelPool, RunContext
@@ -53,9 +53,14 @@ activity = Activity()
 
 
 # Registered before require_proxy_secret, so it runs inside it: rejected requests don't count.
+# Neither do health checks.
 @app.middleware("http")
 async def note_activity(request: Request, call_next):
-    if request.url.path.startswith("/api/") and request.url.path != "/api/status":
+    if (
+        request.url.path.startswith("/api/")
+        and request.url.path != "/api/status"
+        and request.headers.get(settings.user_header) != CHECK_USER
+    ):
         activity.last_request = time.monotonic()
     return await call_next(request)
 

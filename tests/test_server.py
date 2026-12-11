@@ -2,6 +2,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from whisper_diarize import server
+from whisper_diarize.config import CHECK_USER
 from whisper_diarize.jobs import JobQueue
 from whisper_diarize.models import ModelPool
 from whisper_diarize.options import Options
@@ -50,6 +51,15 @@ def test_status_counts_work_in_progress_but_not_rejected_requests(monkeypatch):
     monkeypatch.setattr(server.activity, "uploads", 1)
     state = client.get("/api/status", headers={"X-Proxy-Secret": "s3cret"}).json()
     assert state["busy"] is True and state["uploading"] == 1
+
+
+def test_health_checks_dont_count_as_activity():
+    client = TestClient(server.app)
+    before = server.activity.last_request
+    client.get("/api/config", headers={"X-Remote-User": CHECK_USER})
+    assert server.activity.last_request == before
+    client.get("/api/config", headers={"X-Remote-User": "alice"})
+    assert server.activity.last_request > before
 
 
 def test_job_counts():
